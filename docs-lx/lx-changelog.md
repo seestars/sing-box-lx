@@ -28,6 +28,29 @@ required for stable tags); this changelog section is the fallback used for pre-r
 > тогда. Пользовательские ноты билингвальны там, где это важно, — в
 > [`releases/`](releases/).
 
+#### v1.14.7-lx.48
+
+Стабильный релиз поверх `v1.14.7-lx.47`, без rc: одно исправление в отправке WireGuard. База — sing-box `v1.14.7`. Пользовательские ноты — [`releases/v1.14.7-lx.48.md`](releases/v1.14.7-lx.48.md).
+
+- 🐛 **AWG decoy and junk packets are sent verbatim when reserved is set** ([SPEC 026](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/026-AWG_MAGIC_VS_RESERVED_CLEAR/SPEC.md) §3.4). Штамп reserved стоял в `Send` всех трёх bind и попадал в байты 1–3 каждой датаграммы, включая декои `i1..i5`, декои по рукопожатию и мусор `Jc`. Форк wireguard-go: необязательный `conn.VerbatimSender`, устройство шлёт через него пачку перед инициацией; реализуют `StdNetBind`, `WinRingBind` и ядровый `ClientBind`. Сообщения WireGuard штампуются как раньше. Возможное следствие, не подтверждено: полевой случай 2026-11-24 (WARP по AWG с reserved не держал соединение у домашнего провайдера).
+- 🧪 Проверено: тесты на реальном сокете через `StdNetBind` (форк) и `ClientBind` (ядро) — `i1` байт в байт, инициация с reserved; без правки падают с `c0a1b2c3…` на проводе. Не прогонялось: настоящий сервер WARP; reserved вместе с `S1..S4`/`H1..H4` — известное ограничение.
+
+#### v1.14.7-lx.47
+
+Стабильный релиз поверх `v1.14.7-lx.46`, без rc: один новый экспорт libbox, бинарь `sing-box` по поведению тот же. База — sing-box `v1.14.7`. Пользовательские ноты — [`releases/v1.14.7-lx.47.md`](releases/v1.14.7-lx.47.md).
+
+- 🆕 **`InspectRuleSet` в libbox** ([SPEC 174](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/174-RULE_SET_INSPECT/SPEC.md)). `InspectRuleSet(path, listLimit) (*StringBox, error)`: JSON со счётчиками по видам условий, деревом с обрезанными списками (`<ключ>_total` у обрезанных) и вердиктом `flat`/`compound`. `.srs` и исходный `.json`, AdGuard строками. Домены обходятся потоком через зеркало структуры sing (`unsafe`, раскладку стережёт `TestLXDomainSetMirror` в `lx-ci`), без `Dump()`: пик хипа на уровне обычной загрузки (47 МБ против ~357 МБ у декомпиляции на 1,67 млн суффиксов). Апстримные файлы не тронуты.
+- 🧪 Проверено: тесты `common/srs` и `experimental/libbox`; сверка с `Dump()` и замер хипа на пяти реальных наборах локально (macOS arm64); в AAR из полного прогона `lx-ci` есть `Libbox.inspectRuleSet(String, int)`. Не прогонялось: вызов на Android и из L×Box.
+
+#### v1.14.7-lx.46
+
+Стабильный релиз поверх `v1.14.7-lx.45`, без rc: legacy-сборка для старых Intel-маков и два исправления. База — sing-box `v1.14.7`. Пользовательские ноты — [`releases/v1.14.7-lx.46.md`](releases/v1.14.7-lx.46.md).
+
+- 🆕 **Legacy darwin build без naive** ([SPEC 004](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/004-BUILD_CI_RELEASE/SPEC.md)). Новый ассет `sing-box-<ver>-darwin-amd64-legacy-macos-10.13.tar.gz` для Intel-маков на macOS 10.13–12, как `legacy_osx` апстрима: патченый Go 1.26.11 (`.github/setup_go_for_macos1013.sh`), `MACOSX_DEPLOYMENT_TARGET=10.13`, `LX_TAGS` минус `with_naive_outbound` и `with_purego`. Других модулей снимать не пришлось. Собирается дополнительными шагами ноги `build_darwin` amd64. arm64 legacy нет. Паспорт платформы legacy-бинаря называет свой ассет (`lxd.releasePlatformOverride`, задаётся при линковке), иначе клиент обновил бы ядро на обычный архив под macOS 13.
+- 🐛 **`rp_filter` возвращается после остановки `auto_redirect`** ([SPEC 173](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/173-AUTO_REDIRECT_RP_FILTER_RESTORE/SPEC.md)). Апстримный sing-tun с `7247a83` обнуляет `rp_filter` на всех интерфейсах и не возвращает; форк запоминает ненулевые значения и возвращает их при закрытии последнего auto-redirect в namespace, если ключ всё ещё 0. Затронуты теги `v1.14.6-lx.41` … `v1.14.7-lx.45`, Linux. Проверено в namespace на ubuntu-раннере (run 46935348852); на роутере и в ветке iptables не прогонялось.
+- 🐛 **`proxy_header` не теряется в проверке соединения** ([SPEC 139](https://github.com/Leadaxe/sing-box-lx/blob/lx/SPECS/TASKS/139-CONNECTION_TEST/SPEC.md)). Стадию синтезирует горутина отправки стадий на конце dial; при быстром ответе обработчик успевал вызвать `Finish` раньше, и стадия не создавалась. `lxtrace.Trace.Flush` перед `Finish`. Проявлялось как плавающий `TestStartConnectionTest_ProxyHeaderDepthGate_LX` в `lx-ci`.
+- 🧪 Проверено: dry run релизной матрицы на `27b854a7d` (run 46935049675) зелёный целиком: legacy-шаги дали `minos=10.13` и теги без naive, обычная сборка той же ноги — `minos=13.0`; архив скачан, `otool` показывает `LC_VERSION_MIN_MACOSX 10.13`, бинарь запускается на macOS 26 (Rosetta) и проходит `check` на конфиге с vless+uTLS. Имя платформы в паспорте добавлено после этого прогона: в логе ноги darwin/amd64 прогона 46947516365 legacy-бинарь печатает `Platform: darwin-amd64-legacy-macos-10.13` и `minos=10.13`, обычный — `minos=13.0`. Тот прогон (тег на `35eb6bca8`) релиз не опубликовал: шаг Verify legacy упал на проверке `strings … | grep -qx` под `pipefail`, проверка переписана на чтение вывода `version` (`fd31e9ea0`). Не прогонялось: запуск на настоящей macOS 10.13–12.
+
 #### v1.14.7-lx.45
 
 Стабильный релиз поверх `v1.14.7-lx.44`, без rc: две небольшие правки. База та же — sing-box `v1.14.7`. Пользовательские ноты — [`releases/v1.14.7-lx.45.md`](releases/v1.14.7-lx.45.md).
