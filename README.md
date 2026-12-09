@@ -180,7 +180,7 @@ A pool server that goes down between checks drops no requests: the connection op
   "mode": "balancer", "balancer": { "pool": 3 } }   // sticky by ["process","domain"] by default
 ```
 
-Limits: recovery from failed connections works only in `balancer`; UDP failures move no sites; a network change the platform does not report (Windows Modern Standby included) can strike out a live node once, and it comes back by itself. The pool state for a UI (`GetPool`) is in a build with `with_lx_command`. The cost per connection — [measurements](SPECS/TASKS/138-URLTEST_RR_SKIP_DEAD_SLOT/IMPLEMENTATION_REPORT.md).
+Limits: recovery from failed connections works only in `balancer`; UDP failures move no sites; a network change the platform does not report (Windows Modern Standby included) can strike out a live node once, and it comes back by itself. The pool state for a UI (`GetPool`) is in a build with `with_lx_command`. The cost per connection — [measurements](SPECS/TASKS/019-URLTEST/HISTORY.md#task-138-implementation-report).
 
 No build tag · verified on a device with a real multi-node pool · [feature](SPECS/FEATURES/007-URLTEST_BALANCE/FEATURE.md) · [guide](docs-lx/lx-urltest.md#pool-self-heal) ([RU](docs-lx/lx-urltest.ru.md#самовосстановление-пула)) · [`failover`](docs-lx/lx-urltest.md#4-failover--first-live-node-in-list-order) ([RU](docs-lx/lx-urltest.ru.md#4-failover--первый-живой-узел-по-порядку-списка))
 
@@ -223,7 +223,7 @@ sing-box lxd --state-dir ./lxd-state -c config.json
 - **mTLS with enrolment.** The daemon is its own CA, prints a one-time invite and knows clients by certificate afterwards.
 - **Host telemetry.** CPU per core, memory, temperature, disks, interfaces and an IP → device directory, over the same port.
 - **Rule-sets and geo bases are uploaded by name.** `PUT /admin/resources/{name}` refuses a rule-set the core cannot load and keeps the previous copy until a core has started with the new one.
-- **The core updates itself on a Linux router.** `sing-box lxd update` downloads the release asset for the platform, verifies it against `SHA256SUMS`, swaps the binary atomically, restarts the service and rolls back if the new one does not come up; on a router with little flash it switches to a low-space mode.
+- **The core updates itself on a Linux router and on macOS.** `sing-box lxd update` downloads the release asset for the platform, verifies it against `SHA256SUMS`, swaps the binary atomically, restarts the service and rolls back if the new one does not come up; on a router with little flash it switches to a low-space mode.
 - **Service install.** Automatic on macOS and Windows. On Linux (systemd, OpenWrt / procd) the daemon prints a ready recipe and does not touch the disk; for OpenWrt there is an [installer script](scripts-lx/openwrt/README.md).
 
 Limits: not in the Windows 7 build and not in the AAR.

@@ -178,7 +178,10 @@ func TestTailscaleStateRefusesSymlinkAndFile(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(outside, "keep")); err != nil {
 		t.Fatalf("symlink target: %v", err)
 	}
-	// A symlinked root is refused as a whole.
+	// A symlinked root the user could have placed is refused as a whole.
+	if os.Getuid() == 0 {
+		return // a symlink made by root is trusted
+	}
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatal(err)
 	}
@@ -196,17 +199,24 @@ func TestTailscaleStateRefusesSymlinkAndFile(t *testing.T) {
 	}
 }
 
-// TestTailscaleStateDefaultDirectoryIsRoot: an endpoint without
-// state_directory keeps its state in the root itself, so nothing under the
-// root is removed while it is configured.
-func TestTailscaleStateDefaultDirectoryIsRoot(t *testing.T) {
+// TestTailscaleStateNodeWithoutPath: a node without state_directory is in
+// use in the directory the daemon computes for it, not in the root: its
+// neighbours stay removable.
+func TestTailscaleStateNodeWithoutPath(t *testing.T) {
 	control, root := newTailscaleStateTestController(t)
+	name := tailscaleNodeName("ts-default")
+	if err := os.MkdirAll(filepath.Join(root, name), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	control.activeContent = tailscaleConfigJSON(t, map[string]any{"type": "tailscale", "tag": "ts-default"})
 	server := resourceServer(t, control)
-	if status, body := deleteTailscaleState(t, server.URL, "orphan"); status != http.StatusConflict {
-		t.Fatalf("orphan under a default root: %d %v", status, body)
+	if status, body := deleteTailscaleState(t, server.URL, name); status != http.StatusConflict {
+		t.Fatalf("the node's directory: %d %v", status, body)
 	}
-	if _, err := os.Stat(filepath.Join(root, "orphan")); err != nil {
+	if status, body := deleteTailscaleState(t, server.URL, "orphan"); status != http.StatusOK {
+		t.Fatalf("orphan: %d %v", status, body)
+	}
+	if _, err := os.Stat(filepath.Join(root, name)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -253,5 +263,84 @@ func TestTailscaleStateCommentedConfig(t *testing.T) {
 	uses, err := control.tailscaleStateUses()
 	if err != nil || len(uses) != 2 || uses[0].path != filepath.Join(root, "alive") {
 		t.Fatalf("%+v %v", uses, err)
+	}
+}
+
+// TestTailscaleStateRootUnderUserSymlink: a symlink placed by the user in the
+// path of the root sends the removal nowhere.
+func TestTailscaleStateRootUnderUserSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a symlink owned by a user")
+	}
+	control, _ := newTailscaleStateTestController(t)
+	base, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected := filepath.Join(base, "protected", "tailscale")
+	if err := os.MkdirAll(filepath.Join(protected, "victim"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The state directory is <base>/user; the user swaps it for a link to
+	// <base>/protected.
+	if err := os.Symlink(filepath.Join(base, "protected"), filepath.Join(base, "user")); err != nil {
+		t.Fatal(err)
+	}
+	control.infoStateDir = filepath.Join(base, "user")
+	server := resourceServer(t, control)
+	if status, _ := deleteTailscaleState(t, server.URL, "victim"); status == http.StatusOK {
+		t.Fatal("removed through a symlink in the path of the root")
+	}
+	if _, err := os.Stat(filepath.Join(protected, "victim")); err != nil {
+		t.Fatalf("victim: %v", err)
+	}
+}
+
+// TestTailscaleStateRootSwappedWhileOpen: the opened root is checked against
+// the directory the path names, so a root opened through a swapped path is
+// refused, and one swapped after the open keeps the removal in the opened
+// directory.
+func TestTailscaleStateRootSwappedWhileOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("an open directory cannot be renamed on Windows")
+	}
+	base, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(base, "tailscale")
+	other := filepath.Join(base, "other")
+	for _, path := range []string{filepath.Join(rootPath, "node"), filepath.Join(other, "node")} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opened, err := os.OpenRoot(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer opened.Close()
+	if err := checkTailscaleStateRoot(rootPath, opened); err == nil {
+		t.Fatal("a root opened elsewhere passed the check")
+	}
+	root, err := openTailscaleStateRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := os.Rename(rootPath, filepath.Join(base, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, rootPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.RemoveAll("node"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(rootPath, "node")); err != nil {
+		t.Fatalf("the directory now at the path lost its node: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "moved", "node")); !os.IsNotExist(err) {
+		t.Fatalf("the opened directory kept its node: %v", err)
 	}
 }

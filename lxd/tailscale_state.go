@@ -5,15 +5,20 @@ package lxd
 // Tailscale state directories (SPEC 176): the launcher deletes the state of a
 // node it removed, and in daemon mode that directory belongs to the daemon's
 // user (root, SYSTEM), so the launcher cannot remove it itself. The daemon
-// lists and removes directories under ONE root, <state_dir>/tailscale — the
-// root the launcher stamps into the state_directory of a node it targets at a
-// daemon. A directory outside it (an explicit state_directory of the user) is
-// never reachable through these routes.
+// lists and removes directories one level under <state_dir>/tailscale, its
+// zone; a directory outside it is never reachable through these routes.
+//
+// The root may still be swapped for a symlink, so every operation goes
+// through an os.Root opened on the root and checked after the open: no
+// component of the path is a symlink the user could have placed, and the
+// opened directory is the one the path names. The os.Root keeps the removal
+// inside that directory whatever happens to the path.
 //
 // A directory in use is refused: one that is, contains or lies inside the
 // state or Taildrop directory of a Tailscale endpoint in the active or the
-// last-good config (rollback would bring that endpoint back). A config that
-// cannot be read refuses the delete instead of green-lighting it.
+// last-good config (rollback would bring that endpoint back), with the paths
+// as the daemon sets them for the core. A config that cannot be read refuses
+// the delete instead of green-lighting it.
 
 import (
 	"errors"
@@ -27,7 +32,6 @@ import (
 	"strings"
 
 	E "github.com/sagernet/sing/common/exceptions"
-	"github.com/sagernet/sing/common/json"
 )
 
 const tailscaleStateRootName = "tailscale"
@@ -40,11 +44,17 @@ type tailscaleStateEntry struct {
 	Name   string   `json:"name"`
 	InUse  bool     `json:"in_use"`
 	UsedBy []string `json:"used_by,omitempty"`
+	// Tags are the tags the daemon saw the directory under (SPEC 176 §6).
+	Tags []string `json:"tags,omitempty"`
+	// ExpiresInSeconds is the daemon running time left before collection
+	// removes the directory; absent while its term does not run.
+	ExpiresInSeconds *int64 `json:"expires_in_seconds,omitempty"`
 }
 
 type tailscaleStateList struct {
-	Root        string                `json:"root"`
-	Directories []tailscaleStateEntry `json:"directories"`
+	Root             string                `json:"root"`
+	RetentionSeconds int64                 `json:"retention_seconds"`
+	Directories      []tailscaleStateEntry `json:"directories"`
 }
 
 // tailscaleStateUse is one directory a config's Tailscale endpoint uses.
@@ -53,6 +63,7 @@ type tailscaleStateUse struct {
 	tag  string
 }
 
+// tailscaleStateRoot is <state_dir>/tailscale.
 func (c *controller) tailscaleStateRoot() (string, error) {
 	if c.infoStateDir == "" {
 		return "", E.New("the daemon has no state directory")
@@ -61,9 +72,9 @@ func (c *controller) tailscaleStateRoot() (string, error) {
 }
 
 // handleTailscaleStateList: GET /admin/tailscale-state. A missing root is an
-// empty list: no Tailscale node has started under this daemon yet.
+// empty list: no Tailscale node has started under it yet.
 func (c *controller) handleTailscaleStateList(writer http.ResponseWriter, request *http.Request) {
-	root, err := c.tailscaleStateRoot()
+	rootPath, err := c.tailscaleStateRoot()
 	if err != nil {
 		writeJSON(writer, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return
@@ -75,39 +86,60 @@ func (c *controller) handleTailscaleStateList(writer http.ResponseWriter, reques
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	list := tailscaleStateList{Root: root, Directories: []tailscaleStateEntry{}}
-	err = checkTailscaleStateRoot(root)
+	result := tailscaleStateList{Root: rootPath, Directories: []tailscaleStateEntry{}}
+	if c.tailscaleGC != nil {
+		result.RetentionSeconds = c.tailscaleGC.retention
+	}
+	root, err := openTailscaleStateRoot(rootPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		writeJSON(writer, http.StatusOK, list)
+		writeJSON(writer, http.StatusOK, result)
 		return
 	} else if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	entries, err := os.ReadDir(root)
+	defer root.Close()
+	directory, err := root.Open(".")
 	if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	entries, err := directory.ReadDir(-1)
+	directory.Close()
+	if err != nil {
+		writeJSON(writer, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, entry := range entries {
 		// Only real directories: files are no node's state, and a symlink is
 		// not offered for deletion.
 		if entry.Type()&fs.ModeType != fs.ModeDir {
 			continue
 		}
-		usedBy := tailscaleStateUsedBy(filepath.Join(root, entry.Name()), uses)
-		list.Directories = append(list.Directories, tailscaleStateEntry{
+		usedBy := tailscaleStateUsedBy(filepath.Join(rootPath, entry.Name()), uses)
+		listed := tailscaleStateEntry{
 			Name:   entry.Name(),
 			InUse:  len(usedBy) > 0,
 			UsedBy: usedBy,
-		})
+		}
+		if gc := c.tailscaleGC; gc != nil {
+			key := foldPath(entry.Name())
+			if record := gc.records[key]; record != nil {
+				listed.Tags = record.Tags
+			}
+			if expires, runs := gc.expiresIn(key); runs && !listed.InUse {
+				listed.ExpiresInSeconds = &expires
+			}
+		}
+		result.Directories = append(result.Directories, listed)
 	}
-	writeJSON(writer, http.StatusOK, list)
+	writeJSON(writer, http.StatusOK, result)
 }
 
 // handleTailscaleStateDelete: DELETE /admin/tailscale-state/{name}.
 func (c *controller) handleTailscaleStateDelete(writer http.ResponseWriter, request *http.Request) {
-	root, err := c.tailscaleStateRoot()
+	rootPath, err := c.tailscaleStateRoot()
 	if err != nil {
 		writeJSON(writer, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return
@@ -118,12 +150,63 @@ func (c *controller) handleTailscaleStateDelete(writer http.ResponseWriter, requ
 		writeJSON(writer, http.StatusServiceUnavailable, map[string]any{"error": "daemon is shutting down"})
 		return
 	}
-	target, err := tailscaleStatePath(root, request.PathValue("name"))
+	c.removeTailscaleState(writer, rootPath, request.PathValue("name"))
+}
+
+// handleTailscaleStateDeleteByTag: DELETE /admin/tailscale-state?tag=<tag>.
+// The daemon finds the node's directory itself (ALGORITHM §4).
+func (c *controller) handleTailscaleStateDeleteByTag(writer http.ResponseWriter, request *http.Request) {
+	rootPath, err := c.tailscaleStateRoot()
+	if err != nil {
+		writeJSON(writer, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+		return
+	}
+	tag := request.URL.Query().Get("tag")
+	if tag == "" {
+		writeJSON(writer, http.StatusBadRequest, map[string]any{"error": "neither a name nor a tag"})
+		return
+	}
+	c.applyAccess.Lock()
+	defer c.applyAccess.Unlock()
+	if c.closed {
+		writeJSON(writer, http.StatusServiceUnavailable, map[string]any{"error": "daemon is shutting down"})
+		return
+	}
+	inUse, err := c.tailscaleStateInUse()
+	if err != nil {
+		writeJSON(writer, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	root, err := c.openTailscaleStateZone()
+	if err != nil {
+		writeJSON(writer, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	directories, err := tailscaleStateDirectories(root)
+	if root != nil {
+		root.Close()
+	}
+	if err != nil {
+		writeJSON(writer, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	key := c.tailscaleStateByTag(tag, directories, inUse)
+	if key == "" {
+		writeJSON(writer, http.StatusNotFound, map[string]any{"error": "no directory for the tag"})
+		return
+	}
+	c.removeTailscaleState(writer, rootPath, directories[key])
+}
+
+// removeTailscaleState removes one directory under the root (G6). Caller
+// holds applyAccess.
+func (c *controller) removeTailscaleState(writer http.ResponseWriter, rootPath string, name string) {
+	target, err := tailscaleStatePath(rootPath, name)
 	if err != nil {
 		writeJSON(writer, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	err = checkTailscaleStateRoot(root)
+	root, err := openTailscaleStateRoot(rootPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		writeJSON(writer, http.StatusNotFound, map[string]any{"error": "no such directory"})
 		return
@@ -131,7 +214,8 @@ func (c *controller) handleTailscaleStateDelete(writer http.ResponseWriter, requ
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	info, err := os.Lstat(target)
+	defer root.Close()
+	info, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		writeJSON(writer, http.StatusNotFound, map[string]any{"error": "no such directory"})
 		return
@@ -160,12 +244,18 @@ func (c *controller) handleTailscaleStateDelete(writer http.ResponseWriter, requ
 		})
 		return
 	}
-	err = os.RemoveAll(target)
+	err = root.RemoveAll(name)
 	if err != nil {
 		writeJSON(writer, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"removed": true})
+	if gc := c.tailscaleGC; gc != nil {
+		if _, recorded := gc.records[foldPath(name)]; recorded {
+			delete(gc.records, foldPath(name))
+			gc.save()
+		}
+	}
+	writeJSON(writer, http.StatusOK, map[string]any{"removed": true, "name": name})
 }
 
 // tailscaleStatePath turns a name into a directory one level under root. The
@@ -186,27 +276,82 @@ func tailscaleStatePath(root string, name string) (string, error) {
 	return target, nil
 }
 
-// checkTailscaleStateRoot requires the root to be a real directory: through a
-// symlinked root a delete would land outside <state_dir>/tailscale.
-func checkTailscaleStateRoot(root string) error {
-	info, err := os.Lstat(root)
+// openTailscaleStateRoot opens rootPath as an os.Root and then checks it: the
+// path has no symlink the user could have placed (trustedSymlink), and the
+// opened directory is the directory the path names now. A swap of the path
+// before the open is caught by the identity, one after it does not matter: the
+// os.Root holds the directory, not the path.
+func openTailscaleStateRoot(rootPath string) (*os.Root, error) {
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return nil, err
+	}
+	err = checkTailscaleStateRoot(rootPath, root)
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+func checkTailscaleStateRoot(rootPath string, root *os.Root) error {
+	for path := filepath.Clean(rootPath); ; {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 && !trustedSymlink(info) {
+			return E.New(path, " is a symlink not owned by root; the state root is refused")
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			break
+		}
+		path = parent
+	}
+	opened, err := root.Stat(".")
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() {
-		return E.New(root, " is not a directory")
+	named, err := os.Stat(rootPath)
+	if err != nil {
+		return err
+	}
+	if !named.IsDir() {
+		return E.New(rootPath, " is not a directory")
+	}
+	if !os.SameFile(opened, named) {
+		return E.New(rootPath, " changed while it was opened; the state root is refused")
 	}
 	return nil
 }
 
 // tailscaleStateUses reads the state and Taildrop directories of the
-// Tailscale endpoints of the active and the last-good config. Must be called
+// Tailscale endpoints of the active and the last-good config, as the core
+// runs them: after the daemon set the paths (SPEC 176 §5). Must be called
 // with applyAccess held.
 func (c *controller) tailscaleStateUses() ([]tailscaleStateUse, error) {
+	nodes, err := c.tailscaleStateNodes()
+	if err != nil {
+		return nil, err
+	}
+	var uses []tailscaleStateUse
+	for _, node := range nodes {
+		uses = append(uses,
+			tailscaleStateUse{path: node.stateDir, tag: node.tag},
+			tailscaleStateUse{path: node.taildropDir, tag: node.tag})
+	}
+	return uses, nil
+}
+
+// tailscaleStateNodes are the Tailscale nodes of the active and the last-good
+// config after the paths are set. A config that cannot be read is an error:
+// it must not be taken for "nothing in use".
+func (c *controller) tailscaleStateNodes() ([]tailscaleNode, error) {
 	c.stateAccess.Lock()
 	active := c.activeContent
 	c.stateAccess.Unlock()
-	uses, err := tailscaleStateUsesOf(active, c.infoStateDir)
+	_, nodes, err := tailscaleCoreConfig(active, c.infoStateDir, c.workDir)
 	if err != nil {
 		return nil, E.Cause(err, "read the active config")
 	}
@@ -215,59 +360,13 @@ func (c *controller) tailscaleStateUses() ([]tailscaleStateUse, error) {
 		return nil, E.Cause(err, "read last-good for the in-use check")
 	}
 	if loaded {
-		lastGoodUses, err := tailscaleStateUsesOf(lastGood, c.infoStateDir)
+		_, lastGoodNodes, err := tailscaleCoreConfig(lastGood, c.infoStateDir, c.workDir)
 		if err != nil {
 			return nil, E.Cause(err, "read the last-good config")
 		}
-		uses = append(uses, lastGoodUses...)
+		nodes = append(nodes, lastGoodNodes...)
 	}
-	return uses, nil
-}
-
-// tailscaleStateUsesOf resolves the directories the way the endpoint does
-// (protocol/tailscale NewEndpoint): the defaults "tailscale" and "Taildrop",
-// environment variables expanded, a relative path taken against the working
-// directory of the core, which lxd sets to its state directory.
-func tailscaleStateUsesOf(content string, stateDir string) ([]tailscaleStateUse, error) {
-	if strings.TrimSpace(content) == "" {
-		return nil, nil
-	}
-	var config struct {
-		Endpoints []struct {
-			Type              string  `json:"type"`
-			Tag               string  `json:"tag"`
-			StateDirectory    *string `json:"state_directory"`
-			TaildropDirectory *string `json:"taildrop_directory"`
-		} `json:"endpoints"`
-	}
-	err := json.NewDecoder(json.NewCommentFilter(strings.NewReader(content))).Decode(&config)
-	if err != nil {
-		return nil, err
-	}
-	var uses []tailscaleStateUse
-	for _, endpoint := range config.Endpoints {
-		if endpoint.Type != "tailscale" {
-			continue
-		}
-		for _, directory := range []struct {
-			value    *string
-			fallback string
-		}{
-			{endpoint.StateDirectory, "tailscale"},
-			{endpoint.TaildropDirectory, "Taildrop"},
-		} {
-			path := directory.fallback
-			if directory.value != nil && *directory.value != "" {
-				path = *directory.value
-			}
-			path = os.ExpandEnv(path)
-			if !filepath.IsAbs(path) {
-				path = filepath.Join(stateDir, path)
-			}
-			uses = append(uses, tailscaleStateUse{path: filepath.Clean(path), tag: endpoint.Tag})
-		}
-	}
-	return uses, nil
+	return nodes, nil
 }
 
 // tailscaleStateUsedBy names the endpoints whose directory is target, lies
@@ -285,9 +384,13 @@ func tailscaleStateUsedBy(target string, uses []tailscaleStateUse) []string {
 	return tags
 }
 
-// pathWithin reports child == parent or child under parent. filepath.Rel
-// compares case-insensitively on Windows.
+// pathWithin reports child == parent or child under parent. The default file
+// systems of macOS and Windows ignore case, and so does the comparison there:
+// a config that spells a directory in another case still uses it.
 func pathWithin(child string, parent string) bool {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		child, parent = strings.ToLower(child), strings.ToLower(parent)
+	}
 	relative, err := filepath.Rel(parent, child)
 	if err != nil {
 		return false
