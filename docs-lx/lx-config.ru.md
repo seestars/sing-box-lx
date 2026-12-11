@@ -246,7 +246,7 @@ Upstream `urltest` всегда выбирает узел с наименьше�
 ограничениями; [`failover`](lx-urltest.ru.md#4-failover--первый-живой-узел-по-порядку-списка);
 [`tolerance: false`](lx-urltest.ru.md#удержание-узла-tolerance-false); как группа проверяет узлы —
 [lx-urltest.ru.md §5](lx-urltest.ru.md#5-как-группа-проверяет-узлы); фича —
-[URLTEST_BALANCE](../SPECS/FEATURES/007-URLTEST_BALANCE/FEATURE.md); правила самовосстановления —
+[URLTEST_BALANCE](../SPECS/FEATURES/007-URLTEST_BALANCE/FEATURE.ru.md); правила самовосстановления —
 [пропуск мёртвого слота в round-robin](../SPECS/TASKS/019-URLTEST/HISTORY.md#task-138).
 
 ---
@@ -655,4 +655,4 @@ Build-тег `with_lx_impair` есть в десктопных `LX_TAGS` и в A
 
 После убийства процесса или падения `sysctl net.ipv4.conf.all.rp_filter` показывает `0`. Следующий старт находит одни нули и ничего не запоминает, поэтому и его штатная остановка значения не вернёт. В логе этого старта остаётся строка `rp_filter is already 0 everywhere, nothing to restore on stop`: по ней видно, что значения были нулевыми ещё до запуска. Они возвращаются перезагрузкой или командой `sysctl -w net.ipv4.conf.<имя>.rp_filter=<значение>` для каждого ключа, со значением, которое было на машине до запуска.
 
-Исправление, прогоны приёмки и условие снятия — [возврат rp_filter после auto_redirect](../SPECS/TASKS/173-AUTO_REDIRECT_RP_FILTER_RESTORE/SPEC.md).
+Исправление, прогоны приёмки и условие снятия — [возврат rp_filter после auto_redirect](../SPECS/TASKS/173-AUTO_REDIRECT_RP_FILTER_RESTORE/SPEC.ru.md).
