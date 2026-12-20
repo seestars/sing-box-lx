@@ -294,7 +294,13 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
 		r.searchProcessInfo(ctx, &metadata)
 		return r.hijackDNSPacket(ctx, conn, nil, metadata, onClose)
 	}
-	selectedRule, _, _, packetBuffers, err := r.matchRule(ctx, &metadata, nil, conn)
+	// lx:begin SPEC 191 — a repeat of a refused QUIC connection stays refused
+	lxRefusalKey := newUDPRefusalKeyLx(&metadata)
+	if lxRefusal := r.refuseRepeatLx(ctx, lxRefusalKey, &metadata); lxRefusal != nil {
+		return lxRefusal
+	}
+	// lx:end SPEC 191
+	selectedRule, lxRuleIndex, _, packetBuffers, err := r.matchRule(ctx, &metadata, nil, conn) // lx: SPEC 191 — the index
 	if err != nil {
 		N.ReleaseMultiPacketBuffer(packetBuffers)
 		return err
@@ -325,6 +331,7 @@ func (r *Router) routePacketConnection(ctx context.Context, conn N.PacketConn, m
 			if action.Method == C.RuleActionRejectMethodReply {
 				return E.New("reject method `reply` is not supported for UDP connections")
 			}
+			r.rememberRefusalLx(ctx, lxRefusalKey, &metadata, lxRuleIndex) // lx: SPEC 191
 			return action.Error(ctx)
 		case *R.RuleActionHijackDNS:
 			return r.hijackDNSPacket(ctx, conn, packetBuffers, metadata, onClose)
@@ -381,10 +388,19 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 	metadata.PreMatch = true
 	continueResult := adapter.PreMatchResult{Action: adapter.PreMatchContinue}
 	packetDestination := metadata.Destination
+	// lx:begin SPEC 191 — the full pass refuses a repeat of a refused QUIC connection
+	lxRefusalKey := newUDPRefusalKeyLx(&metadata)
+	if metadata.Network == N.NetworkUDP {
+		if _, lxRefused := r.refusedBeforeLx(ctx, lxRefusalKey); lxRefused {
+			return continueResult
+		}
+	}
+	// lx:end SPEC 191
 	err := r.prepareMatchMetadata(ctx, &metadata)
 	if err != nil {
 		return continueResult
 	}
+	var lxLookahead fastFailLookaheadLx // lx: SPEC 187
 	for currentRuleIndex, currentRule := range r.rules {
 		metadata.ResetRuleCache()
 		if !currentRule.Match(&metadata) {
@@ -397,12 +413,26 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 		} else {
 			r.logger.DebugContext(ctx, "pre-match[", currentRuleIndex, "] => ", currentRule.Action())
 		}
+		// lx:begin SPEC 187 — in the lookahead the step is the lx one (L3)
+		if lxLookahead.active {
+			lxResult, lxDone := r.fastFailStepLx(ctx, &metadata, packetDestination, currentRuleIndex, currentRule, &lxLookahead)
+			if lxDone {
+				return lxResult
+			}
+			continue
+		}
+		// lx:end SPEC 187
 		switch action := currentRule.Action().(type) {
 		case *R.RuleActionSniff:
 			if metadata.Network == N.NetworkICMP {
 				continue
 			}
 			if metadata.Network != N.NetworkUDP || len(firstPacket) == 0 {
+				// lx:begin SPEC 187 — TCP enters the lookahead (L1)
+				if lxLookahead = r.fastFailEnterLx(&metadata, packetDestination, action); lxLookahead.active {
+					continue
+				}
+				// lx:end SPEC 187
 				return continueResult
 			}
 			if sniff.Skip(&metadata) || metadata.Protocol != "" {
@@ -440,7 +470,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 			applyRouteOptionsOverride(&metadata, action)
 		case *R.RuleActionRoute:
 			applyRouteOptionsOverride(&metadata, &action.RuleActionRouteOptions)
-			return r.preMatchFlow(ctx, &metadata, packetDestination, currentRule, action.Outbound)
+			return r.preMatchFlowLx(ctx, &metadata, packetDestination, currentRule, action.Outbound) // lx: SPEC 187
 		case *R.RuleActionBypass:
 			applyRouteOptionsOverride(&metadata, &action.RuleActionRouteOptions)
 			if action.Outbound == "" {
@@ -463,6 +493,7 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 			if rejectErr == nil && metadata.Network == N.NetworkICMP {
 				return continueResult
 			}
+			r.rememberRefusalLx(ctx, lxRefusalKey, &metadata, currentRuleIndex) // lx: SPEC 191
 			if errors.Is(rejectErr, R.ErrDrop) {
 				return adapter.PreMatchResult{Action: adapter.PreMatchDrop}
 			}
@@ -483,7 +514,12 @@ func (r *Router) PreMatch(metadata adapter.InboundContext, firstPacket []byte) (
 		}
 	}
 	lxRuleIndex = len(r.rules) // lx: SPEC 167 — the final outbound counts after the rules
-	return r.preMatchFlow(ctx, &metadata, packetDestination, nil, "")
+	// lx:begin SPEC 187 — the end of the rules in the lookahead (L4)
+	if lxLookahead.active {
+		return r.fastFailFinalLx(ctx, &metadata, packetDestination, lxLookahead)
+	}
+	// lx:end SPEC 187
+	return r.preMatchFlowLx(ctx, &metadata, packetDestination, nil, "") // lx: SPEC 187
 }
 
 func applyRouteOptionsOverride(metadata *adapter.InboundContext, routeOptions *R.RuleActionRouteOptions) {

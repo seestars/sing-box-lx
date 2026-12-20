@@ -265,6 +265,15 @@ config works like a built-in one (groups, `urltest`, chains, status). Build tag:
 
 - No tasks yet.
 
+### [023 FAST_FAIL](023-FAST_FAIL/FEATURE.md)
+
+A real refusal instead of "connected, then dropped": a tunnel that cannot carry a connection by
+its settings (no address of the IP version, the destination outside `allowed_ips`) refuses it
+in the early pass, so the application moves to the next address itself. `lx.fast_fail` and the
+`tcp_lookahead` key of `sniff`; off by default. No build tag.
+
+- [187 `lx.fast_fail`](../TASKS/187-FAST_FAIL/SPEC.md) — the block, the `tcp_lookahead` key and the formal [ALGORITHM.md](../TASKS/187-FAST_FAIL/ALGORITHM.md), approved by the owner on 2026-12-19; the implementation is under way.
+
 ## Process features
 
 ### [001 BUILD_CI_CD](001-BUILD_CI_CD/FEATURE.md)
@@ -342,6 +351,7 @@ The register of what we fix in upstream code; every patch carries the condition 
 - [184 core restart keeps the previous instance](../TASKS/184-CORE_RESTART_RETAINS_INSTANCE/SPEC.md) — every core start in the same app process kept the previous instance, 9–10 MB each with ~1000 nodes; a stopped instance is now freed.
 - [185 OpenVPN inline material with CR line ends](../TASKS/185-OPENVPN_INLINE_PEM_CR/SPEC.md) — a certificate or key pasted as lines from a Windows file no longer stops the node with «failed to find any PEM data».
 - [186 idle limit for a half-closed TCP connection](../TASKS/186-TCP_HALF_CLOSE_IDLE_TIMEOUT/SPEC.md) — a connection one side of which had finished was held without a limit and piled up goroutines and memory; now 2 minutes without a byte close it.
+- [191 memory of a refused QUIC connection](../TASKS/191-QUIC_REFUSAL_MEMORY/SPEC.md) — a site banned by domain opened over QUIC when the browser repeated the refused attempt; now the repeats are refused until 30 seconds pass without one.
 
 ### [005 UPSTREAM_SYNC](005-UPSTREAM_SYNC/FEATURE.md)
 
