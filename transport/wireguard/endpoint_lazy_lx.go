@@ -135,6 +135,7 @@ func (e *Endpoint) Teardown() {
 	// a queued pause event finds no device.
 	e.stateAccess.Lock()
 	if e.device != nil {
+		e.stopDetourDial() // SPEC 210
 		e.device.Down()
 		e.device.Close()
 		e.storeDevice(nil) // issue #75
@@ -162,6 +163,9 @@ func (e *Endpoint) Teardown() {
 func (e *Endpoint) Rebuild() error {
 	if e.loadTunDevice() != nil {
 		return nil // never torn down (or already rebuilt)
+	}
+	if e.configErr != nil { // SPEC 207
+		return e.configErr
 	}
 	tunDevice, err := newDeviceFn(e.deviceOptions) // lx: SPEC 097 — counted in tests
 	if err != nil {

@@ -66,6 +66,8 @@ type Endpoint struct {
 	// device, allowedIPs and the cached port addresses; never held across a call
 	// on a device (endpoint_snapshot_lx.go).
 	deviceAccess sync.RWMutex
+	clientBind   atomic.Pointer[ClientBind] // lx: SPEC 210 — nil without a detour; client_bind_stop_lx.go
+	configErr    error                      // lx: SPEC 207 — a lazy endpoint the device would refuse; endpoint_check_lx.go
 }
 
 func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
@@ -132,6 +134,11 @@ func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
 		}
 		peers = append(peers, peer)
 	}
+	// lx: SPEC 207 — what the start would refuse is found here.
+	configErr, err := checkDeviceConfig(options, awgLines, privateKey, peers)
+	if err != nil {
+		return nil, err
+	}
 	var allowedPrefixBuilder netipx.IPSetBuilder
 	for _, peer := range options.Peers {
 		for _, prefix := range peer.AllowedIPs {
@@ -166,7 +173,9 @@ func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
 	}
 	// lx:begin lazy-build
 	if options.LazyDevice {
-		return newLazyEndpoint(options, peers, ipcConf, allowedAddresses, deviceOptions), nil
+		e := newLazyEndpoint(options, peers, ipcConf, allowedAddresses, deviceOptions)
+		e.configErr = configErr // lx: SPEC 207
+		return e, nil
 	}
 	// lx:end lazy-build
 	tunDevice, err := NewDevice(deviceOptions)
@@ -245,6 +254,8 @@ func (e *Endpoint) Start(postStart bool) error {
 			}
 		}
 		clientBind := NewClientBind(e.options.Context, e.options.Logger, e.options.Dialer, destination, reserved)
+		clientBind.dials = e.options.SocketDials // lx: SPEC 210
+		e.clientBind.Store(clientBind)           // lx: SPEC 210
 		bind = clientBind
 		burstPath = clientBind.Path
 	}
@@ -370,6 +381,7 @@ func (e *Endpoint) Close() error {
 	e.stateAccess.Lock()
 	defer e.stateAccess.Unlock()
 	if e.device != nil {
+		e.stopDetourDial() // lx: SPEC 210
 		e.device.Down()
 		e.device.Close()
 		e.storeDevice(nil) // lx: issue #75
@@ -393,6 +405,7 @@ func (e *Endpoint) BindUpdate() error {
 	if wgDevice == nil || e.pause != nil && e.pause.IsNetworkPaused() {
 		return nil
 	}
+	e.stopDetourDial() // lx: SPEC 210 — it reopens the bind
 	return wgDevice.BindUpdate()
 }
 
@@ -410,6 +423,7 @@ func (e *Endpoint) updateNetworkPause(paused bool) {
 		return
 	}
 	if paused {
+		e.stopDetourDial() // lx: SPEC 210
 		e.device.Down()
 		e.markSessionDown() // lx: SPEC 145
 	} else if !e.suspended.Load() && !e.quiesced.Load() { // lx: SPEC 020/030 — a sleeping or closing endpoint stays down; upstream: else

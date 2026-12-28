@@ -101,6 +101,12 @@ type Endpoint struct {
 	// SPEC 106 manual switch: while set, the endpoint is held asleep and every
 	// dial is refused. Written under resumeMu, read lock-free on the dial path.
 	disabled atomic.Bool
+	// nodeSockets counts the sockets other WG/AWG endpoints keep open through this
+	// one (SPEC 210). It does not fall asleep under them.
+	nodeSockets atomic.Int32
+	// socketDials are the dials of this endpoint's own socket through a detour
+	// (SPEC 210), see TeardownForBudget.
+	socketDials adapter.SocketDialGate
 	// lx:end idle-suspend
 	// closing is set at the top of Close (before resumeMu) so an in-flight
 	// resumeOnDial wake aborts instead of starting a fresh device rebuild that
@@ -203,7 +209,8 @@ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextL
 		// is rejected with an explicit "awg support not built" error.
 		AmneziaWG: options.AmneziaWGOptions,
 		// lx:end awg
-		LazyDevice: ep.lazy, // lx: SPEC 097
+		LazyDevice:  ep.lazy,         // lx: SPEC 097
+		SocketDials: &ep.socketDials, // lx: SPEC 210
 	})
 	if err != nil {
 		return nil, err
