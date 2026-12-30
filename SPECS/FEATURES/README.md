@@ -66,6 +66,9 @@ reuse through `xmux`. Build tag: `with_xhttp`.
 - [119 query string in `path`](../TASKS/119-XHTTP_PATH_QUERY/SPEC.md) — a `?query` in `path` is split off as Xray does, so Cloudflare Worker relays receive their parameters instead of a 502.
 - [141 packet-up pipeline](../TASKS/141-XHTTP_PACKET_UP_PIPELINE/SPEC.md) — `packet-up` no longer waits for the answer to each upload POST before the next write and batches small writes, as Xray does.
 - [142 client audit](../TASKS/142-XHTTP_CLIENT_AUDIT/SPEC.md) — an inspection of the client against Xray that found and fixed six discrepancies.
+- [213 XHTTP padding of X](../TASKS/213-XHTTP_PADDING_X/SPEC.md) — servers that check the character of the padding answered `400` to our zeros; the padding and the `Referer` that carries it are now as in Xray. Checked by tests; not on the live server.
+- [216 an answer in the middle of an upload](../TASKS/216-XHTTP_UPLOAD_409/SPEC.md) — a site that refused a large upload and closed lost its answer; now it comes whole. Checked on a stand with an Xray server and a server that answers `409`.
+- [220 limits of the fields](../TASKS/220-OPTION_LIMITS/SPEC.md) — a numeric field with a value that is too large takes the limit, and the config loads; `rewrite` of a chain does not change the address, the credentials and the check of the server.
 
 ### [003 AWG](003-AWG/FEATURE.md)
 
@@ -222,6 +225,7 @@ and host telemetry. Build tag: `with_lxd`.
 - [182 core close deadline](../TASKS/182-LXD_CORE_CLOSE_DEADLINE/SPEC.md) — a close of the core that does not return ends the daemon after the watchdog's report, at the latest 31 s; the init system restarts it with the last good config.
 - [183 foreign folders](../TASKS/183-LXD_FOREIGN_DIRS/SPEC.md) — a function whose folder another user can write is skipped with a `WARN` and an entry in `/admin/info.path_problems`.
 - [208 owner of the data on Windows](../TASKS/208-LXD_WINDOWS_DATA_OWNER/SPEC.md) — the first service command started from Git Bash left `logs\` to the account itself, and the launcher did not start the core; the folders belong to Administrators from the first run.
+- [218 checks on the host](../TASKS/218-LXD_LOCAL_AUTH/SPEC.md) — the host's own commands recognise the daemon by its certificate, a daemon with mTLS always has an operator secret, and without a secret and mTLS the channel answers programs only.
 
 ### [015 CHAIN](015-CHAIN/FEATURE.md)
 
@@ -403,6 +407,7 @@ The register of what we fix in upstream code; every patch carries the condition 
 - [200 SOCKS4 outbound and UDP](../TASKS/200-SOCKS4_UDP_NETWORK/SPEC.md) — a `socks` node of version 4 or 4a said it carried UDP, so UDP sent to it failed at every dial; now a version 4 node is TCP only, and a 4a one is TCP only unless `udp_over_tcp` is on. Checked on a stand with a live SOCKS4 server.
 - [202 speed after a restart of the core](../TASKS/202-STATUS_TRAFFIC_AFTER_RESTART/SPEC.md) — after a restart or a config reload an app could show a negative speed for a moment; now the speed is counted from zero of the new core.
 - [212 IPv4 first in a WG chain](../TASKS/212-WG_CHAIN_IPV4_FIRST/SPEC.md) — a WireGuard or AmneziaWG node over another one could reach its server over IPv6, and HTTPS through the chain did not open; its handshakes now start with IPv4. Checked by tests; not on a live WARP.
+- [215 VMess cipher under TLS](../TASKS/215-VMESS_AUTO_CIPHER/SPEC.md) — `auto` turned into `zero` under TLS, and Xray servers since v26.7.11 do not accept it; now `auto` stays a real cipher. Checked against live servers.
 
 ### [005 UPSTREAM_SYNC](005-UPSTREAM_SYNC/FEATURE.md)
 
@@ -422,6 +427,7 @@ ritual of merging upstream.
   - [Sync to v1.14.8 + 5](../TASKS/051-UPSTREAM_MERGES/HISTORY.md#sync-177) — merge `474f5c2f3`; its former number [177](../TASKS/177-DNS_UDP_QUERY_RETRANSMIT/SPEC.md) now belongs to the DNS retransmit hotfix.
 - [010 WG endpoint GRO split-brain](../TASKS/010-WG_ENDPOINT_GRO_SPLIT_BRAIN/SPEC.md) — a watchlist entry: our patch was dropped once upstream fixed the bug.
 - [013 `package_name_regex` rule item](../TASKS/013-PACKAGE_NAME_REGEX_RULE_ITEM/SPEC.md) — a backport of an upstream 1.14 rule item to the 1.13.13 base; after the move to 1.14 only its test remains, as a watchlist entry.
+- [217 server certificate pin on 1.14](../TASKS/217-CERTIFICATE_SHA256_114/SPEC.md) — `tls.certificate_sha256` of upstream 1.15, ported to the 1.14 line for subscriptions with `pinnedPeerCertSha256`; goes away with the move of the base to 1.15.
 - [110 MASQUE on the upstream transport](../TASKS/110-MASQUE_ON_UPSTREAM_TRANSPORT/SPEC.md) — on the 1.15 line our MASQUE moves onto the upstream endpoint, so its seams are tracked here.
 - [155 migration to upstream 1.15](../TASKS/155-UPSTREAM_MIGRATION_1_15/SPEC.md) — the base moves to the 1.15 line on a separate `lx-1.15` branch, prereleases only until the upstream beta.
 
@@ -439,6 +445,7 @@ Research and design work; a negative result is a result too.
 - [024 runtime loop guard](../TASKS/024-RUNTIME_LOOP_GUARD/SPEC.md) — deferred: a detour and selector ring assembled at runtime crashes the process, and a guard in the core is not airtight, so the protection moved to the app.
 - [027 uTLS over QUIC](../TASKS/027-UTLS_OVER_QUIC/SPEC.md) — `tls.utls` over hysteria2 and tuic is blocked in three dependencies; postponed until they support it.
 - [107 MASQUE against upstream 1.15](../TASKS/107-MASQUE_UPSTREAM_1_15_COMPARISON/SPEC.md) — a comparison of our `masque` with the upstream one, with a register of defects of both and the ways to move to 1.15.
+- [214 Xray's HTTP header](../TASKS/214-TCP_HTTP_HEADER/SPEC.md) — links with `headerType=http` work without TLS as they are, with TLS and REALITY they are not supported; the form of a field for them is recorded.
 
 ### [022 SECURITY](022-SECURITY/FEATURE.md)
 
@@ -448,6 +455,7 @@ where it may write and delete, and what comes from outside.
 - [100 root-owned binary](../TASKS/100-LXD_ROOT_OWNED_BINARY/SPEC.md) — root runs only a file that is root's along the whole path; the service runs a root-owned copy.
 - [181 owner of Taildrop files](../TASKS/181-LXD_TAILDROP_FILE_OWNER/SPEC.md) — a file from a tailnet peer is not root's; the folders stay root's, and a folder that cannot be used turns Taildrop off.
 - [183 foreign folders](../TASKS/183-LXD_FOREIGN_DIRS/SPEC.md) — root writes and deletes only in a trusted folder; without one the function is skipped with a `WARN`.
+- [219 permissions of the platform](../TASKS/219-SECURITY_FEATURES/SPEC.md) — the options that need a permission of the host: the administrator allows them in `daemon.json`, an Android app allows none; a refusal costs one feature or one node, not the config.
 
 ## Template of a product feature
 

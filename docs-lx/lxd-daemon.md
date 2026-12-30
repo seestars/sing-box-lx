@@ -20,6 +20,7 @@ fix it.
 - [1. lxd hosts the sing-box core behind a persistent control channel](#1-lxd-hosts-the-sing-box-core-behind-a-persistent-control-channel)
 - [2. Quick start (dev, no installation)](#2-quick-start-dev-no-installation)
 - [3. daemon.json — the daemon's settings](#3-daemonjson--the-daemons-settings)
+  - [Features the administrator allows](#features-the-administrator-allows)
   - [Taildrop: who owns the received files](#taildrop-who-owns-the-received-files)
   - [Folders another user can write](#folders-another-user-can-write)
   - [3.1. listen: one address or several](#31-listen-one-address-or-several)
@@ -109,6 +110,10 @@ curl -s http://127.0.0.1:9091/admin/status
 no config yet, `"fatal"` that the core did not start; the reason is in
 `last_error`.
 
+In this mode the daemon answers programs of this machine. A request from a web page
+(with an `Origin` header) gets `403`, and so does a request by a name other than
+`localhost` and the names in `api.listen`. Any IP address works.
+
 ## 3. daemon.json — the daemon's settings
 
 The file lives in `<state-dir>/daemon.json` (0600) and is the only source of
@@ -133,6 +138,7 @@ The keys are grouped by who uses them ([daemon.json sections](../SPECS/TASKS/180
   "resources": {"dir": "resources"},
   "tailscale": {"dir": "tailscale", "taildrop_dir": "/tmp/sing-box-lxd/taildrop", "state_gc": true,
                 "state_retention_days": 7, "taildrop_retention_days": 7},
+  "security": {"allowed_features": ["tailscale.ssh_server"]},
   "clients": {"dhcp_lease_files": ["/tmp/dhcp.leases"]},
   "commands": {"update": "/usr/bin/sing-box lxd update"},
   "hooks": {"enabled": true}
@@ -143,7 +149,7 @@ The keys are grouped by who uses them ([daemon.json sections](../SPECS/TASKS/180
 |---|---|---|
 | `api.listen` | `127.0.0.1:9091` | channel address (both planes); a `"host:port"` string, or `{"address": [...], "port": N}` to bind several addresses — [3.1](#31-listen-one-address-or-several) |
 | `api.tls` | `false` | mTLS with client enrollment; `false` = plain h2c without certificates, for development on loopback ([5](#5-clients-authenticate-by-certificate-the-operator-by-secret)) |
-| `api.secret` | empty | Bearer secret for the operator routes; with `tls: false` it is the only protection (empty = no authentication) |
+| `api.secret` | empty | Bearer secret for the operator routes. With `tls: true` and an empty value the daemon makes a secret when it starts and writes it here; with `tls: false` it is the only protection (empty = no authentication) |
 | `daemon.log.file` | `<parent of state-dir>/lxd.log` | the daemon's rotated log: `/tmp/lxd.log` for tmpfs on a router; a relative path is taken from the state directory. On Windows install writes `<ProgramData>\sing-box-lxd\logs\lxd.log` when the key is absent. `/admin/info` advertises the actual path |
 | `daemon.log.max_size_mb`, `max_backups`, `max_age_hours` | `1`, `1`, `24` | rotation of the daemon's log: size ceiling, rotated generations (`lxd.log.1…N`), age |
 | `core.dir` | `<state_dir>/core` | the core's working directory: a relative path of the config (`cache.db` of `cache_file`, `log.output`, a local rule set) lands here |
@@ -155,6 +161,7 @@ The keys are grouped by who uses them ([daemon.json sections](../SPECS/TASKS/180
 | `tailscale.state_gc` | `true` | `false` stops the automatic removal of unused state directories; the Taildrop term keeps working |
 | `tailscale.state_retention_days` | `7` | how long, in days of the daemon's own running time, an unused state directory is kept before the daemon removes it. `0` or absent = 7; negative refuses the start. The machine clock plays no part ([Tailscale state cleanup](../SPECS/TASKS/176-LXD_TAILSCALE_STATE_GC/SPEC.md)) |
 | `tailscale.taildrop_retention_days` | `7` | how long, in days of the daemon's running time, a received file stays in a node's inbox under `taildrop_dir`. `0` or absent = 7; negative refuses the start ([Tailscale state cleanup](../SPECS/TASKS/176-LXD_TAILSCALE_STATE_GC/SPEC.md) §6а) |
+| `security.allowed_features` | empty | what the core's config may use on this machine besides carrying traffic; everything not listed is off. A misspelled name is an error of the file, with the right names in it ([below](#features-the-administrator-allows)) |
 | `clients.dhcp_lease_files` | the distro's | lease files for client names ([10a](#10a-get-adminclients-info-turns-lan-addresses-into-device-names)); an empty list is the same as no key |
 | `commands` | absent | named root commands a client may start by name over `/admin/commands`: `{"update": "/usr/bin/sing-box lxd update"}`. The name is `[a-z0-9][a-z0-9_-]{0,31}`; with a bad name or an empty command the daemon refuses to start; absent = no such routes. Every command runs as the daemon's user (root) with no input from the client — [8.5](#85-maintenance-from-the-launcher-named-commands) |
 | `hooks` | absent | the admin's scripts in `<state_dir>/hooks/` that the daemon runs when the core changes state: `{"enabled": true, "timeout_seconds": 15, "unsafe_skip_owner_check": false}`. Absent or `enabled: false` means no hooks, though the directory and the stubs are still created. With a negative timeout the daemon refuses to start. Details — [6a](#6a-hooks-the-daemon-runs-the-admins-scripts-when-the-core-changes-state) |
@@ -201,6 +208,30 @@ folder are rejected (`422`). The daemon changes only the copy the core gets:
 sent. Directories no node uses are removed after
 `tailscale.state_retention_days`, together with the node's Taildrop folder
 ([Tailscale state cleanup](../SPECS/TASKS/176-LXD_TAILSCALE_STATE_GC/SPEC.md)).
+
+### Features the administrator allows
+
+⚠️ Six options of a config work under the daemon only when the administrator of the machine allows them. Without `security.allowed_features` all six are off:
+
+| Name in the list | Option of the config | Without it |
+|---|---|---|
+| `tailscale.ssh_server` | `ssh_server` of a `tailscale` endpoint | the endpoint works without the SSH server |
+| `openconnect.csd.wrapper_path`, `openconnect.hip.wrapper_path`, `openconnect.tncc.wrapper_path` | `csd`, `hip` and `tncc` → `wrapper_path` of `openconnect` | the endpoint works, a gateway that checks the device gets the report the core builds itself |
+| `ntp.write_to_system` | `write_to_system` of `ntp` | the core uses the time from NTP, the system clock is left alone |
+| `tor` | a `tor` outbound | the outbound is off, connections through it end with an error |
+
+The rest of the config works. What is off is said by a `WARN` line of the daemon's log and by the field `warning` in the answer to `POST /admin/apply`: the node, the option, the file and the name to add. A `tailscale` endpoint shows it in its status, an `openconnect` one when its tunnel does not come up.
+
+To allow an option:
+
+```bash
+sudo sing-box lxd feature list
+sudo sing-box lxd feature allow tailscale.ssh_server   # deny takes it back
+```
+
+The command changes the list in `daemon.json` and leaves the rest of its text as it was. The same by hand: `"security": {"allowed_features": ["tailscale.ssh_server"]}`. Then restart the service; it reads the file only when it starts. A client cannot change the list.
+
+With a misspelled name the running service goes on, and the next start waits until the file is fixed ([the start waits](#folders-another-user-can-write)). `lxd update` refuses such a file before it changes anything.
 
 ### Taildrop: who owns the received files
 
@@ -412,13 +443,18 @@ lists the tags of a binary.
   (`client add/list/remove`). Minting an invite grants trust, so these routes
   are unreachable from the network. They exist only with `tls: true`: a daemon
   without mTLS keeps no client registry, and the `client` commands fail against
-  it.
+  it. The `client` commands and `lxd update` recognise the daemon by
+  `server_cert.pem` in its state directory: when another certificate answers on
+  the port, the request is not sent.
 - **Enrollment** is the only road to trust: a one-time code
   (`address#server-fingerprint#code`) burns on first use, and the client pins
   the server by its fingerprint.
 - **With `tls: false` (dev)** only the Bearer protects the daemon, and with no
   secret there is no authentication. Without `daemon.json` the daemon runs this
-  way, on `127.0.0.1:9091` and with no secret.
+  way, on `127.0.0.1:9091` and with no secret. It then answers programs, not web
+  pages ([2](#2-quick-start-dev-no-installation)). It is
+  reached by an IP address; by a name such as `router.lan` it answers `403`: use the
+  address, put the name into `api.listen` or set `api.secret`.
 
 > ⚠️ The daemon does not check `api.listen` against `tls`: with `tls: false` it also starts
 > on a LAN address or `0.0.0.0`, with no warning. Traffic is then unencrypted, the Bearer
@@ -928,7 +964,11 @@ What `--service=install` does, in order:
 
 1. Checks the token; with `--invite-out`, an existing file refuses the whole command
    before any change.
-2. **Takes the data directory over** before anything is written into it. daemon.json
+2. **Prepares the data directory** before anything is written into it. A
+   `<ProgramData>\sing-box-lxd` that another account owns or may write into is not used:
+   it is renamed to `sing-box-lxd.foreign-<unix time>` beside it, unread, and a new one is
+   created. Install says so in one line, and the launcher has to be paired again. If the
+   folder cannot be renamed, install refuses. The service's own folder is brought to the norm. daemon.json
    carries the secret, and a file created under a foreign owner would inherit a foreign
    DACL. Install enables `SeTakeOwnershipPrivilege` and `SeRestorePrivilege` and walks
    `<ProgramData>\sing-box-lxd` top-down, opening every node through a handle that does not
@@ -1176,36 +1216,35 @@ the state (`systemctl status sing-box-lxd`, `/etc/init.d/sing-box-lxd status`).
 
 The daemon itself works fully on Linux: mTLS, apply/rollback, log rotation.
 The binary is static and runs on musl systems, OpenWrt included.
-The secret is never printed on screen: the recipe
-generates it in place with `$(head -c 32 /dev/urandom | xxd -p -c 64)`, so it
-exists only inside `daemon.json` on the host.
+The secret is never printed on screen: the recipe generates it in place, so it
+exists only inside `daemon.json` on the host. It takes the first of `openssl`, `od`
+and `hexdump` the host has.
 
-The sections below are the same steps for doing it by hand. The recipe writes
-`daemon.json` in the old flat form, and the daemon converts it on its own
-([3](#3-daemonjson--the-daemons-settings)).
+The sections below are the same steps for doing it by hand.
 
 ### 8.1. Common part (any init)
 
 ```bash
 # OpenWrt: /etc/sing-box-lxd/state — see 8.3
-(umask 077; mkdir -p /var/lib/sing-box-lxd/state && cat > /var/lib/sing-box-lxd/state/daemon.json) <<EOF
+LXD_SECRET=$(openssl rand -hex 32 2>/dev/null)
+[ ${#LXD_SECRET} -eq 64 ] || LXD_SECRET=$(od -An -v -tx1 -N32 /dev/urandom 2>/dev/null | tr -d ' \n')
+[ ${#LXD_SECRET} -eq 64 ] || LXD_SECRET=$(hexdump -vn32 -e '1/1 "%02x"' /dev/urandom 2>/dev/null)
+(umask 077
+[ ${#LXD_SECRET} -eq 64 ] || { echo "no secret: install openssl, od or hexdump and start again; nothing was written" >&2; exit 1; }
+mkdir -p /var/lib/sing-box-lxd/state && cat > /var/lib/sing-box-lxd/state/daemon.json) <<EOF && chmod 700 /var/lib/sing-box-lxd /var/lib/sing-box-lxd/state && chmod 600 /var/lib/sing-box-lxd/state/daemon.json
 {
   "api": {
     "listen": "127.0.0.1:19091",
     "tls": true,
-    "secret": "$(head -c 32 /dev/urandom | xxd -p -c 64)"
+    "secret": "$LXD_SECRET"
   }
 }
 EOF
-chmod 700 /var/lib/sing-box-lxd /var/lib/sing-box-lxd/state
-chmod 600 /var/lib/sing-box-lxd/state/daemon.json
+unset LXD_SECRET
 ```
 
-> ⚠️ OpenWrt/busybox has no `xxd`: the substitution above yields an empty secret
-> with no error. With an empty secret any process on the host can mint an invite
-> and get full access to the daemon. There, generate the secret with
-> `$(openssl rand -hex 32)` and check the result: `grep secret daemon.json`.
-> The `--service=install` recipe prints the right generator per init.
+If none of the three programs gives a secret, the commands say so and write
+nothing. Install one of them and start again; do not go on to the next step.
 
 To manage the daemon from another machine, add a LAN address after loopback:
 `{"address": ["127.0.0.1", "192.168.10.1"], "port": 19091}`. A LAN address alone
@@ -1674,7 +1713,7 @@ error comes as JSON with an `error` field.
 
 | Route | What it does |
 |---|---|
-| `POST /admin/apply` | body = config, up to 32 MiB; `200` applied, `400` empty body, `422` invalid, `500` failure (`rolled_back` tells whether last-good is up), `503` a folder the core needs cannot be used ([3](#folders-another-user-can-write)) |
+| `POST /admin/apply` | body = config, up to 32 MiB; `200` applied (`warning`: [what is off](#features-the-administrator-allows) or a last-good that was not saved), `400` empty body, `422` invalid, `500` failure (`rolled_back` tells whether last-good is up), `503` a folder the core needs cannot be used ([3](#folders-another-user-can-write)) |
 | `POST /admin/rollback` | roll back to last-good; `404` — nothing recorded |
 | `POST /admin/start` · `POST /admin/stop` | start the core from last-good (`404` — nothing recorded) and stop it, apart from the config; a stop is remembered across restarts |
 | `GET /admin/config` | the active config, the text the client sent; `404` — no core runs |
@@ -1973,6 +2012,8 @@ happens on your machine, which is why the daemon does not serve `/symbol`.
 | Symptom | Cause | Action |
 |---|---|---|
 | `client add` prints `reach daemon (is it running?)` | the daemon does not listen on the first address of `api.listen` | read `lxd.log`; check the address and that the service runs |
+| `client …` or `update` prints `the certificate at … is not …/server_cert.pem` | another program holds the daemon's port, or `--state-dir` is another daemon's | see who listens on the port (`ss -ltnp`, `lsof -i`, `netstat -abno`), stop it and restart the service; check `--state-dir` |
+| `client …` prints `no daemon certificate …` | the service has not started yet, or `--state-dir` is not its directory | start the service; check `--state-dir` |
 | `client add` prints `operator routes are loopback-only` | the first address of `api.listen` is not loopback | put `127.0.0.1` first in the object form ([3.1](#31-listen-one-address-or-several)) and restart the service |
 | `client add` prints `no daemon.json in …` | no installed service was found | pass `--state-dir`; for a system service run as root |
 | the service runs, the port does not answer | the daemon waits for a start error to be fixed or for an address to appear, up to an hour | the `ERROR` or `WARN` line in `lxd.log` names the path or the address ([3](#folders-another-user-can-write)) |
